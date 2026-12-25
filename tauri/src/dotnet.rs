@@ -2,10 +2,12 @@ use std::cmp::Ordering;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-const HOSTFXR_GET_FUNCTION_POINTER: i32 = 6;
+const HOSTFXR_LOAD_ASSEMBLY_AND_GET_FUNCTION_POINTER: i32 = 5;
 
 pub fn locate_runtime_root() -> Result<PathBuf, String> {
+    // Java/JVM hosting is deferred; this host initializes CLR only.
     let executable = std::env::current_exe()
         .map_err(|error| format!("failed to resolve application executable: {error}"))?;
     let executable_dir = executable
@@ -56,6 +58,16 @@ type HostfxrInitialize =
     unsafe extern "C" fn(*const HostChar, *const c_void, *mut HostfxrHandle) -> i32;
 type HostfxrGetRuntimeDelegate = unsafe extern "C" fn(HostfxrHandle, i32, *mut *mut c_void) -> i32;
 type HostfxrClose = unsafe extern "C" fn(HostfxrHandle) -> i32;
+type LoadAssembly = unsafe extern "system" fn(
+    *const HostChar,
+    *const HostChar,
+    *const HostChar,
+    *const HostChar,
+    *const c_void,
+    *mut *mut c_void,
+) -> i32;
+type ManagedInitialize = unsafe extern "C" fn() -> i32;
+type ManagedMessage = unsafe extern "C" fn(*const u8, i32, *mut u8, i32) -> i32;
 
 #[repr(C)]
 struct HostfxrInitializeParameters {
@@ -71,7 +83,8 @@ type HostChar = c_char;
 
 pub struct RuntimeHost {
     _library: DynamicLibrary,
-    _get_function_pointer: *mut c_void,
+    message: ManagedMessage,
+    call_lock: Mutex<()>,
 }
 
 impl RuntimeHost {
@@ -111,25 +124,146 @@ impl RuntimeHost {
             ));
         }
 
-        let mut delegate = std::ptr::null_mut();
-        let status =
-            unsafe { get_runtime_delegate(context, HOSTFXR_GET_FUNCTION_POINTER, &mut delegate) };
+        let mut load_assembly_pointer = std::ptr::null_mut();
+        let status = unsafe {
+            get_runtime_delegate(
+                context,
+                HOSTFXR_LOAD_ASSEMBLY_AND_GET_FUNCTION_POINTER,
+                &mut load_assembly_pointer,
+            )
+        };
         unsafe { close(context) };
 
-        if status < 0 || delegate.is_null() {
+        if status < 0 || load_assembly_pointer.is_null() {
             return Err(format!(
                 "hostfxr runtime initialization failed with status {status}"
             ));
         }
 
+        let load_assembly =
+            unsafe { std::mem::transmute::<*mut c_void, LoadAssembly>(load_assembly_pointer) };
+        let resources_root = runtime_root
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| "bundled resource directory was not found".to_owned())?;
+        let assembly_path = resources_root
+            .join("backend")
+            .join("Example")
+            .join("Example.dll");
+        let assembly_path = host_path(&assembly_path)?;
+        let type_name = host_string("Example.Example, Example")?;
+        let method_name = host_string("InitializeNative")?;
+        let mut method = std::ptr::null_mut();
+        let status = unsafe {
+            load_assembly(
+                assembly_path.as_ptr(),
+                type_name.as_ptr(),
+                method_name.as_ptr(),
+                (-1isize) as *const HostChar,
+                std::ptr::null(),
+                &mut method,
+            )
+        };
+        if status < 0 || method.is_null() {
+            return Err(format!(
+                "failed to load Example .NET library with status {status}"
+            ));
+        }
+
+        let initialize = unsafe { std::mem::transmute::<*mut c_void, ManagedInitialize>(method) };
+        let status = unsafe { initialize() };
+        if status != 0 {
+            return Err(format!(
+                "Example .NET library initialization failed with status {status}"
+            ));
+        }
+
+        let message =
+            load_managed_method::<ManagedMessage>(load_assembly, resources_root, "MessageNative")?;
+
         Ok(Self {
             _library: library,
-            _get_function_pointer: delegate,
+            message,
+            call_lock: Mutex::new(()),
         })
+    }
+
+    pub fn message(&self, value: Option<&str>) -> Result<String, String> {
+        let _guard = self
+            .call_lock
+            .lock()
+            .map_err(|_| "managed call lock was poisoned".to_owned())?;
+        let input = value.map(str::as_bytes).unwrap_or_default();
+        let input_pointer = if value.is_some() {
+            input.as_ptr()
+        } else {
+            std::ptr::null()
+        };
+        let input_length = i32::try_from(input.len())
+            .map_err(|_| "message is too long for the managed bridge".to_owned())?;
+        let required_length =
+            unsafe { (self.message)(input_pointer, input_length, std::ptr::null_mut(), 0) };
+        if required_length < 0 {
+            return Err(format!(
+                "managed message call failed with status {required_length}"
+            ));
+        }
+
+        let mut output = vec![0; required_length as usize];
+        let written = unsafe {
+            (self.message)(
+                input_pointer,
+                input_length,
+                output.as_mut_ptr(),
+                required_length,
+            )
+        };
+        if written < 0 || written > required_length {
+            return Err(format!(
+                "managed message call returned invalid length {written}"
+            ));
+        }
+        output.truncate(written as usize);
+        String::from_utf8(output).map_err(|error| error.to_string())
     }
 }
 
+fn load_managed_method<T: Copy>(
+    load_assembly: LoadAssembly,
+    resources_root: &Path,
+    method_name: &str,
+) -> Result<T, String> {
+    let assembly_path = resources_root
+        .join("backend")
+        .join("Example")
+        .join("Example.dll");
+    let assembly_path = host_path(&assembly_path)?;
+    let type_name = host_string("Example.Example, Example")?;
+    let method_name = host_string(method_name)?;
+    let mut method = std::ptr::null_mut();
+    let status = unsafe {
+        load_assembly(
+            assembly_path.as_ptr(),
+            type_name.as_ptr(),
+            method_name.as_ptr(),
+            (-1isize) as *const HostChar,
+            std::ptr::null(),
+            &mut method,
+        )
+    };
+    if status < 0 || method.is_null() {
+        return Err(format!(
+            "failed to load Example .NET method with status {status}"
+        ));
+    }
+    Ok(unsafe { std::mem::transmute_copy(&method) })
+}
+
 struct DynamicLibrary(*mut c_void);
+
+// The library stays loaded for the full app lifetime, and managed calls are serialized by RuntimeHost.
+unsafe impl Send for DynamicLibrary {}
+unsafe impl Sync for DynamicLibrary {}
 
 impl Drop for DynamicLibrary {
     fn drop(&mut self) {
@@ -233,16 +367,50 @@ fn compare_versions(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> Ordering
         .unwrap_or(Ordering::Equal)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::RuntimeHost;
+    use std::path::PathBuf;
+
+    #[test]
+    fn start_loads_example_library_in_process() {
+        let runtime_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("dotnet")
+            .join(env!("TAURI_DOTNET_RID"));
+        let runtime_config = runtime_root.join("RuntimeHost.runtimeconfig.json");
+
+        let runtime_host = RuntimeHost::start(&runtime_root, &runtime_config)
+            .expect("failed to initialize CLR and load the Example library");
+        assert_eq!(runtime_host.message(Some("Ada")).unwrap(), "Hello, Ada");
+        assert_eq!(
+            runtime_host.message(Some("你好 🌍")).unwrap(),
+            "Hello, 你好 🌍"
+        );
+        assert_eq!(runtime_host.message(None).unwrap(), "Hello, ");
+    }
+}
+
 #[cfg(windows)]
 fn host_path(path: &Path) -> Result<Vec<HostChar>, String> {
     use std::os::windows::ffi::OsStrExt;
     Ok(path.as_os_str().encode_wide().chain(Some(0)).collect())
 }
 
+#[cfg(windows)]
+fn host_string(value: &str) -> Result<Vec<HostChar>, String> {
+    Ok(value.encode_utf16().chain(Some(0)).collect())
+}
+
 #[cfg(not(windows))]
 fn host_path(path: &Path) -> Result<CString, String> {
     use std::os::unix::ffi::OsStrExt;
     CString::new(path.as_os_str().as_bytes()).map_err(|error| error.to_string())
+}
+
+#[cfg(not(windows))]
+fn host_string(value: &str) -> Result<CString, String> {
+    CString::new(value).map_err(|error| error.to_string())
 }
 
 #[cfg(windows)]

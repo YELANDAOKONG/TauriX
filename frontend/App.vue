@@ -2,12 +2,18 @@
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
-const greetMsg = ref("");
-const name = ref("");
+const message = ref("");
+const response = ref<string | null>(null);
+const errorMessage = ref("");
 
-async function greet() {
-  // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-  greetMsg.value = await invoke("greet", { name: name.value });
+async function sendMessage() {
+  errorMessage.value = "";
+  response.value = null;
+  try {
+    response.value = await invoke<string>("backend_message", { msg: message.value });
+  } catch (error) {
+    errorMessage.value = String(error);
+  }
 }
 </script>
 
@@ -26,13 +32,14 @@ async function greet() {
         <img src="./assets/vue.svg" class="logo vue" alt="Vue logo" />
       </a>
     </div>
-    <p>Click on the Tauri, Vite, and Vue logos to learn more.</p>
+    <p>Message processing runs in the in-process .NET backend.</p>
 
-    <form class="row" @submit.prevent="greet">
-      <input id="greet-input" v-model="name" placeholder="Enter a name..." />
-      <button type="submit">Greet</button>
+    <form class="row" @submit.prevent="sendMessage">
+      <input id="message-input" v-model="message" placeholder="Enter a message..." />
+      <button type="submit">Send to .NET</button>
     </form>
-    <p>{{ greetMsg }}</p>
+    <p v-if="response !== null" role="status">{{ response }}</p>
+    <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
   </main>
 </template>
 

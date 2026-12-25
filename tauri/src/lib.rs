@@ -1,9 +1,11 @@
 mod dotnet;
 
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+fn backend_message(
+    runtime: tauri::State<'_, dotnet::RuntimeHost>,
+    msg: Option<String>,
+) -> Result<String, String> {
+    runtime.message(msg.as_deref())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -15,11 +17,11 @@ pub fn run() {
         .expect("failed to start bundled .NET runtime");
 
     let app = tauri::Builder::default()
+        .manage(runtime_host)
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .invoke_handler(tauri::generate_handler![backend_message])
         .build(tauri::generate_context!())
         .expect("failed to build Tauri application");
-    let _runtime_host = runtime_host;
 
     app.run(|_, _| {});
 }

@@ -8,7 +8,10 @@
     "build": "vue-tsc --noEmit && vite build",
     "prepare:dotnet": "node scripts/prepare-dotnet.mjs",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "backend:build": "node scripts/build-backend.mjs Release",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
   },
   "tauri": {
     "appPath": "tauri"

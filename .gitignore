@@ -35,4 +35,5 @@ temp.md
 TEMP.md
 node_modules/
 tauri/resources/dotnet/
+tauri/resources/backend/
 tauri/resources/.dotnet-*/

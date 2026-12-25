@@ -4,13 +4,24 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    // Java/JVM hosting is deferred; this build pipeline only prepares .NET.
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let project_dir = manifest_dir.parent().unwrap();
+    let backend_builder = project_dir.join("scripts").join("build-backend.mjs");
     let installer = project_dir.join("scripts").join("prepare-dotnet.mjs");
     let target = env::var("TARGET").unwrap();
     let rid = rid_for_target(&target);
+    let profile = env::var("PROFILE").unwrap();
+    let configuration = if profile == "release" {
+        "Release"
+    } else {
+        "Debug"
+    };
 
     println!("cargo:rerun-if-changed=dotnet-runtime.json");
+    println!("cargo:rerun-if-changed=dotnet-backend.json");
+    println!("cargo:rerun-if-changed=../backend");
+    println!("cargo:rerun-if-changed=../scripts/build-backend.mjs");
     println!("cargo:rerun-if-changed=../scripts/prepare-dotnet.mjs");
     println!("cargo:rerun-if-env-changed=TAURI_ENV_TARGET_TRIPLE");
     println!("cargo:rerun-if-changed=resources/dotnet/{rid}/.tauri-dotnet-profile");
@@ -21,6 +32,16 @@ fn main() {
             "Tauri target does not match Cargo target"
         );
     }
+
+    let backend_status = Command::new("node")
+        .arg(backend_builder)
+        .arg(configuration)
+        .status()
+        .expect("failed to run the .NET backend build script");
+    assert!(
+        backend_status.success(),
+        "failed to build the configured .NET backend"
+    );
 
     let status = Command::new("node")
         .arg(installer)

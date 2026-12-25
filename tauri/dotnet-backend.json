@@ -1,0 +1,10 @@
+{
+  "base": "../backend",
+  "outputBase": "resources/backend",
+  "projects": [
+    {
+      "name": "Example",
+      "project": "Example/Example.csproj"
+    }
+  ]
+}

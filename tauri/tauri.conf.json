@@ -25,7 +25,8 @@
     "active": true,
     "targets": "all",
     "resources": {
-      "resources/dotnet/": "dotnet/"
+      "resources/dotnet/": "dotnet/",
+      "resources/backend/": "backend/"
     },
     "macOS": {
       "entitlements": "Entitlements.plist"
