@@ -1,3 +1,13 @@
 {
-  "codec": "json"
+  "codec": "json",
+  "host": {
+    "project": "Example",
+    "assembly": "Example",
+    "type": "Example.ExampleBridgeHost",
+    "methods": {
+      "initialize": "Initialize",
+      "dispatch": "Dispatch",
+      "shutdown": "Shutdown"
+    }
+  }
 }

@@ -196,27 +196,30 @@ impl RuntimeHost {
             .parent()
             .and_then(Path::parent)
             .ok_or_else(|| "bundled resource directory was not found".to_owned())?;
+        let host_project = env!("TAURI_DOTNET_BRIDGE_HOST_PROJECT");
+        let host_assembly = env!("TAURI_DOTNET_BRIDGE_HOST_ASSEMBLY");
+        let host_type = format!("{}, {host_assembly}", env!("TAURI_DOTNET_BRIDGE_HOST_TYPE"));
         let assembly_path = resources_root
             .join("backend")
-            .join("Example")
-            .join("Example.dll");
+            .join(host_project)
+            .join(format!("{host_assembly}.dll"));
         let initialize = load_managed_method::<ManagedBridgeInitialize>(
             load_assembly,
             &assembly_path,
-            "Example.ExampleBridgeHost, Example",
-            "Initialize",
+            &host_type,
+            env!("TAURI_DOTNET_BRIDGE_INITIALIZE"),
         )?;
         let dispatch = load_managed_method::<ManagedBridgeDispatch>(
             load_assembly,
             &assembly_path,
-            "Example.ExampleBridgeHost, Example",
-            "Dispatch",
+            &host_type,
+            env!("TAURI_DOTNET_BRIDGE_DISPATCH"),
         )?;
         let shutdown = load_managed_method::<ManagedBridgeShutdown>(
             load_assembly,
             &assembly_path,
-            "Example.ExampleBridgeHost, Example",
-            "Shutdown",
+            &host_type,
+            env!("TAURI_DOTNET_BRIDGE_SHUTDOWN"),
         )?;
         let codec = WireCodec::configured();
         let callback_context = Arc::new(CallbackContext {
@@ -235,7 +238,7 @@ impl RuntimeHost {
         };
         if status != 0 {
             return Err(format!(
-                "failed to initialize Example bridge with status {status}"
+                "configured .NET bridge host initialization failed with status {status}"
             ));
         }
 
@@ -334,6 +337,7 @@ fn load_managed_method<T: Copy>(
     type_name: &str,
     method_name: &str,
 ) -> Result<T, String> {
+    let method_description = format!("{type_name}.{method_name}");
     let assembly_path = host_path(&assembly_path)?;
     let type_name = host_string(type_name)?;
     let method_name = host_string(method_name)?;
@@ -350,7 +354,7 @@ fn load_managed_method<T: Copy>(
     };
     if status < 0 || method.is_null() {
         return Err(format!(
-            "failed to load Example .NET method with status {status}"
+            "failed to load configured managed method {method_description} with status {status}"
         ));
     }
     Ok(unsafe { std::mem::transmute_copy(&method) })
@@ -479,7 +483,7 @@ mod tests {
         let runtime_config = runtime_root.join("RuntimeHost.runtimeconfig.json");
 
         let runtime_host = RuntimeHost::start(&runtime_root, &runtime_config)
-            .expect("failed to initialize CLR and load the Example bridge");
+            .expect("failed to initialize CLR and load the configured bridge host");
         runtime_host
             .dispatch(&serde_json::json!({
                 "version": 0,

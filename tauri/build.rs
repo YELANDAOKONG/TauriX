@@ -83,7 +83,47 @@ fn main() {
         .expect("bridge codec must be json or messagepack");
     println!("cargo:rustc-env=TAURI_DOTNET_BRIDGE_CODEC={codec}");
 
+    let backend_config: serde_json::Value = serde_json::from_slice(
+        &fs::read(manifest_dir.join("dotnet-backend.json"))
+            .expect("failed to read .NET backend configuration"),
+    )
+    .expect("invalid .NET backend configuration");
+    let host = &bridge_config["host"];
+    let host_project = required_config_string(host, "project");
+    let host_assembly = required_config_string(host, "assembly");
+    let host_type = required_config_string(host, "type");
+    let methods = &host["methods"];
+    let initialize_method = required_config_string(methods, "initialize");
+    let dispatch_method = required_config_string(methods, "dispatch");
+    let shutdown_method = required_config_string(methods, "shutdown");
+    let configured_projects = backend_config["projects"]
+        .as_array()
+        .expect("backend projects must be an array");
+    assert!(
+        configured_projects
+            .iter()
+            .any(|project| project["name"].as_str() == Some(host_project)),
+        "bridge host project must be listed in dotnet-backend.json"
+    );
+    println!("cargo:rustc-env=TAURI_DOTNET_BRIDGE_HOST_PROJECT={host_project}");
+    println!("cargo:rustc-env=TAURI_DOTNET_BRIDGE_HOST_ASSEMBLY={host_assembly}");
+    println!("cargo:rustc-env=TAURI_DOTNET_BRIDGE_HOST_TYPE={host_type}");
+    println!("cargo:rustc-env=TAURI_DOTNET_BRIDGE_INITIALIZE={initialize_method}");
+    println!("cargo:rustc-env=TAURI_DOTNET_BRIDGE_DISPATCH={dispatch_method}");
+    println!("cargo:rustc-env=TAURI_DOTNET_BRIDGE_SHUTDOWN={shutdown_method}");
+
     tauri_build::build()
+}
+
+fn required_config_string<'a>(config: &'a serde_json::Value, property: &str) -> &'a str {
+    config[property]
+        .as_str()
+        .filter(|value| !value.trim().is_empty() && !value.contains('\n') && !value.contains('\r'))
+        .unwrap_or_else(|| {
+            panic!(
+                "dotnet-bridge.json host field '{property}' must be a non-empty single-line string"
+            )
+        })
 }
 
 fn rid_for_target(target: &str) -> &'static str {

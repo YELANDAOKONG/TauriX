@@ -52,7 +52,7 @@ Developers select the runtime version and package in `tauri/dotnet-runtime.json`
 
 The selected package is optional configuration and does not change the hostfxr mechanism used to start CLR in-process. The template obtains the selected version from Microsoft's official .NET installer scripts and prepares a runtime for the target platform. Runtime files and build outputs are not committed to Git.
 
-The Rust-to-.NET bridge codec is selected separately in `tauri/dotnet-bridge.json`; the current choices are JSON and MessagePack. The WebView-to-Rust Tauri command/event boundary remains Tauri's JSON serialization.
+The Rust-to-.NET bridge codec and managed native host entrypoints are selected in `tauri/dotnet-bridge.json`. The available codecs are JSON and MessagePack; the host project must also appear in `tauri/dotnet-backend.json`. The WebView-to-Rust Tauri command/event boundary remains Tauri's JSON serialization. Developers configure the managed host contract without editing Rust.
 
 .NET projects are configured in `tauri/dotnet-backend.json`:
 

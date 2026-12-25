@@ -80,11 +80,31 @@ The wire codec is selected in `tauri/dotnet-bridge.json`:
 
 ```json
 {
-  "codec": "json"
+  "codec": "json",
+  "host": {
+    "project": "Example",
+    "assembly": "Example",
+    "type": "Example.ExampleBridgeHost",
+    "methods": {
+      "initialize": "Initialize",
+      "dispatch": "Dispatch",
+      "shutdown": "Shutdown"
+    }
+  }
 }
 ```
 
-Choose `json` or `messagepack`. The Cargo build script applies the selected codec on both sides of the Rust-to-.NET bridge. The WebView-to-Rust Tauri command/event boundary still uses Tauri's own JSON serialization.
+Choose `json` or `messagepack`. The `host` block selects the project, assembly, managed type, and native entrypoint names; `host.project` must match a project `name` in `tauri/dotnet-backend.json`. The configured entrypoints must implement the bridge ABI used by the template; developers configure that contract without editing Rust. The Cargo build script applies the selected codec on both sides of the Rust-to-.NET bridge. The WebView-to-Rust Tauri command/event boundary still uses Tauri's own JSON serialization.
+
+The configured methods must be static Cdecl `UnmanagedCallersOnly` entrypoints with these signatures:
+
+```csharp
+int Initialize(int codecKind, nint sendToHost, nint context);
+int Dispatch(byte* payload, int payloadLength);
+int Shutdown();
+```
+
+The callback supplied to `Initialize` has the signature `int callback(nint context, byte* payload, int payloadLength)`. Input and callback buffers are borrowed for the duration of each call. The selected codec determines the frame bytes passed through this ABI.
 
 The build currently recognizes these desktop Rust targets:
 
