@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
+    "prepare:dotnet": "node scripts/prepare-dotnet.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

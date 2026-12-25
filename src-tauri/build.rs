@@ -1,3 +1,56 @@
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
 fn main() {
+    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let project_dir = manifest_dir.parent().unwrap();
+    let installer = project_dir.join("scripts").join("prepare-dotnet.mjs");
+    let target = env::var("TARGET").unwrap();
+    let rid = rid_for_target(&target);
+
+    println!("cargo:rerun-if-changed=dotnet-runtime.json");
+    println!("cargo:rerun-if-changed=../scripts/prepare-dotnet.mjs");
+    println!("cargo:rerun-if-env-changed=TAURI_ENV_TARGET_TRIPLE");
+    println!("cargo:rerun-if-changed=resources/dotnet/{rid}/.tauri-dotnet-profile");
+
+    if let Ok(hook_target) = env::var("TAURI_ENV_TARGET_TRIPLE") {
+        assert_eq!(hook_target, target, "Tauri target does not match Cargo target");
+    }
+
+    let status = Command::new("node")
+        .arg(installer)
+        .env("TAURI_ENV_TARGET_TRIPLE", &target)
+        .status()
+        .expect("failed to run the .NET runtime preparation script");
+    assert!(status.success(), "failed to prepare the configured .NET runtime");
+
+    let marker = fs::read_to_string(
+        manifest_dir.join(format!("resources/dotnet/{rid}/.tauri-dotnet-profile")),
+    )
+    .expect("failed to read the prepared .NET runtime profile");
+    let fields = marker.lines().collect::<Vec<_>>();
+    assert_eq!(fields.len(), 4, "invalid prepared .NET runtime profile");
+    assert_eq!(fields[0], "dotnet-profile-v2", "unsupported .NET profile marker");
+    assert_eq!(fields[3], rid, "prepared .NET runtime target does not match Cargo target");
+    println!("cargo:rustc-env=TAURI_DOTNET_PACKAGE={}", fields[1]);
+    println!("cargo:rustc-env=TAURI_DOTNET_VERSION={}", fields[2]);
+    println!("cargo:rustc-env=TAURI_DOTNET_RID={rid}");
+
     tauri_build::build()
+}
+
+fn rid_for_target(target: &str) -> &'static str {
+    match target {
+        "x86_64-apple-darwin" => "osx-x64",
+        "aarch64-apple-darwin" => "osx-arm64",
+        "x86_64-unknown-linux-gnu" => "linux-x64",
+        "aarch64-unknown-linux-gnu" => "linux-arm64",
+        "x86_64-unknown-linux-musl" => "linux-musl-x64",
+        "aarch64-unknown-linux-musl" => "linux-musl-arm64",
+        "x86_64-pc-windows-msvc" => "win-x64",
+        "aarch64-pc-windows-msvc" => "win-arm64",
+        _ => panic!("unsupported .NET target triple: {target}"),
+    }
 }

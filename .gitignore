@@ -31,3 +31,5 @@ dist-ssr
 temp.md
 TEMP.md
 node_modules/
+src-tauri/resources/dotnet/*/
+src-tauri/resources/.dotnet-*/
