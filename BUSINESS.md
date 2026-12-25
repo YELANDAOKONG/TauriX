@@ -52,6 +52,8 @@ Developers select the runtime version and package in `tauri/dotnet-runtime.json`
 
 The selected package is optional configuration and does not change the hostfxr mechanism used to start CLR in-process. The template obtains the selected version from Microsoft's official .NET installer scripts and prepares a runtime for the target platform. Runtime files and build outputs are not committed to Git.
 
+The Rust-to-.NET bridge codec is selected separately in `tauri/dotnet-bridge.json`; the current choices are JSON and MessagePack. The WebView-to-Rust Tauri command/event boundary remains Tauri's JSON serialization.
+
 .NET projects are configured in `tauri/dotnet-backend.json`:
 
 - `base`: backend project root, relative to `tauri/`.
@@ -60,7 +62,7 @@ The selected package is optional configuration and does not change the hostfxr m
 
 ## Current example and development workflow
 
-The example project is `backend/Example/Example.csproj`. It exposes `Message(string? msg)`, which returns `Hello, ` followed by the input. The Vue UI calls this method through a Tauri command and displays the result, demonstrating the frontend-to-.NET business call path.
+The example project is `backend/Example/Example.csproj`. It exposes `Message(string? msg)`, which returns `Hello, ` followed by the input. The Vue UI uses the Bridge router through an Example-owned native adapter. The demo covers request/response, a cancellable backend progress stream, and a client notification that makes the backend publish a counter event.
 
 Common commands:
 
@@ -72,12 +74,12 @@ Common commands:
 
 - The current template implements the .NET / CLR path only.
 - Java / JVM support is deferred. JNI hosting, JDK/JRE configuration, and Java project builds are not currently provided.
-- Multiple projects can be configured and built. The current example bridge is still wired to the `Example` project; adding a project to the build list does not automatically expose its API to the frontend. Each additional project needs an explicit managed entry point and call contract.
-- The current Tauri command is a minimal integration example, not a commitment to a particular future application-level in-process communication API.
+- Multiple projects can be configured and built. The sample demonstrates explicit routes from `Example`; adding a project to the build list does not automatically expose its API to the frontend. Each callable project must register a bridge module.
+- The Bridge is an in-process application API, not an IPC server or network WebSocket.
 
 ## Demonstration acceptance criteria
 
-1. On application startup, the Tauri host loads CLR and the `Example` assembly in-process.
-2. When the frontend submits a string, the .NET `Message` method processes it and the UI displays the result.
-3. Null and Unicode inputs are handled by the current bridge path.
-4. CLR and the managed backend do not run as a separate service process.
+1. On application startup, the Tauri host loads CLR and the `Example` bridge in-process.
+2. The frontend can make a request/response call to `Example.Message`.
+3. The frontend can receive a cancellable backend stream and send a notification that produces a backend event.
+4. JSON or MessagePack can be selected for the Rust-to-.NET bridge; the example defaults to JSON.

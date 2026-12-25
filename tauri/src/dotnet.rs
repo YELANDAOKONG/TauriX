@@ -2,7 +2,12 @@ use std::cmp::Ordering;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
+#[cfg(test)]
+use std::time::Duration;
+
+use serde_json::Value;
+use tauri::Emitter;
 
 const HOSTFXR_LOAD_ASSEMBLY_AND_GET_FUNCTION_POINTER: i32 = 5;
 
@@ -58,6 +63,9 @@ type HostfxrInitialize =
     unsafe extern "C" fn(*const HostChar, *const c_void, *mut HostfxrHandle) -> i32;
 type HostfxrGetRuntimeDelegate = unsafe extern "C" fn(HostfxrHandle, i32, *mut *mut c_void) -> i32;
 type HostfxrClose = unsafe extern "C" fn(HostfxrHandle) -> i32;
+type ManagedBridgeInitialize = unsafe extern "C" fn(i32, usize, *mut c_void) -> i32;
+type ManagedBridgeDispatch = unsafe extern "C" fn(*const u8, i32) -> i32;
+type ManagedBridgeShutdown = unsafe extern "C" fn() -> i32;
 type LoadAssembly = unsafe extern "system" fn(
     *const HostChar,
     *const HostChar,
@@ -66,9 +74,6 @@ type LoadAssembly = unsafe extern "system" fn(
     *const c_void,
     *mut *mut c_void,
 ) -> i32;
-type ManagedInitialize = unsafe extern "C" fn() -> i32;
-type ManagedMessage = unsafe extern "C" fn(*const u8, i32, *mut u8, i32) -> i32;
-
 #[repr(C)]
 struct HostfxrInitializeParameters {
     size: usize,
@@ -81,10 +86,55 @@ type HostChar = u16;
 #[cfg(not(windows))]
 type HostChar = c_char;
 
+struct CallbackContext {
+    app: Mutex<Option<tauri::AppHandle>>,
+    frames: Mutex<Vec<Value>>,
+    frame_ready: Condvar,
+    codec: WireCodec,
+}
+
+#[derive(Clone, Copy)]
+enum WireCodec {
+    Json,
+    MessagePack,
+}
+
+impl WireCodec {
+    fn configured() -> Self {
+        match env!("TAURI_DOTNET_BRIDGE_CODEC") {
+            "json" => Self::Json,
+            "messagepack" => Self::MessagePack,
+            _ => unreachable!("Cargo build script validates bridge codec"),
+        }
+    }
+
+    fn encode(self, frame: &Value) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Json => serde_json::to_vec(frame).map_err(|error| error.to_string()),
+            Self::MessagePack => rmp_serde::to_vec_named(frame).map_err(|error| error.to_string()),
+        }
+    }
+
+    fn decode(self, bytes: &[u8]) -> Result<Value, String> {
+        match self {
+            Self::Json => serde_json::from_slice(bytes).map_err(|error| error.to_string()),
+            Self::MessagePack => rmp_serde::from_slice(bytes).map_err(|error| error.to_string()),
+        }
+    }
+
+    fn managed_id(self) -> i32 {
+        match self {
+            Self::Json => 0,
+            Self::MessagePack => 1,
+        }
+    }
+}
+
 pub struct RuntimeHost {
     _library: DynamicLibrary,
-    message: ManagedMessage,
-    call_lock: Mutex<()>,
+    dispatch: ManagedBridgeDispatch,
+    shutdown: ManagedBridgeShutdown,
+    callback_context: Arc<CallbackContext>,
 }
 
 impl RuntimeHost {
@@ -150,95 +200,142 @@ impl RuntimeHost {
             .join("backend")
             .join("Example")
             .join("Example.dll");
-        let assembly_path = host_path(&assembly_path)?;
-        let type_name = host_string("Example.Example, Example")?;
-        let method_name = host_string("InitializeNative")?;
-        let mut method = std::ptr::null_mut();
+        let initialize = load_managed_method::<ManagedBridgeInitialize>(
+            load_assembly,
+            &assembly_path,
+            "Example.ExampleBridgeHost, Example",
+            "Initialize",
+        )?;
+        let dispatch = load_managed_method::<ManagedBridgeDispatch>(
+            load_assembly,
+            &assembly_path,
+            "Example.ExampleBridgeHost, Example",
+            "Dispatch",
+        )?;
+        let shutdown = load_managed_method::<ManagedBridgeShutdown>(
+            load_assembly,
+            &assembly_path,
+            "Example.ExampleBridgeHost, Example",
+            "Shutdown",
+        )?;
+        let codec = WireCodec::configured();
+        let callback_context = Arc::new(CallbackContext {
+            app: Mutex::new(None),
+            frames: Mutex::new(Vec::new()),
+            frame_ready: Condvar::new(),
+            codec,
+        });
+        let context_pointer = Arc::as_ptr(&callback_context) as *mut c_void;
         let status = unsafe {
-            load_assembly(
-                assembly_path.as_ptr(),
-                type_name.as_ptr(),
-                method_name.as_ptr(),
-                (-1isize) as *const HostChar,
-                std::ptr::null(),
-                &mut method,
+            initialize(
+                codec.managed_id(),
+                bridge_callback as *const () as usize,
+                context_pointer,
             )
         };
-        if status < 0 || method.is_null() {
-            return Err(format!(
-                "failed to load Example .NET library with status {status}"
-            ));
-        }
-
-        let initialize = unsafe { std::mem::transmute::<*mut c_void, ManagedInitialize>(method) };
-        let status = unsafe { initialize() };
         if status != 0 {
             return Err(format!(
-                "Example .NET library initialization failed with status {status}"
+                "failed to initialize Example bridge with status {status}"
             ));
         }
-
-        let message =
-            load_managed_method::<ManagedMessage>(load_assembly, resources_root, "MessageNative")?;
 
         Ok(Self {
             _library: library,
-            message,
-            call_lock: Mutex::new(()),
+            dispatch,
+            shutdown,
+            callback_context,
         })
     }
 
-    pub fn message(&self, value: Option<&str>) -> Result<String, String> {
-        let _guard = self
-            .call_lock
+    pub fn set_app_handle(&self, app: tauri::AppHandle) -> Result<(), String> {
+        *self
+            .callback_context
+            .app
             .lock()
-            .map_err(|_| "managed call lock was poisoned".to_owned())?;
-        let input = value.map(str::as_bytes).unwrap_or_default();
-        let input_pointer = if value.is_some() {
-            input.as_ptr()
-        } else {
-            std::ptr::null()
-        };
-        let input_length = i32::try_from(input.len())
-            .map_err(|_| "message is too long for the managed bridge".to_owned())?;
-        let required_length =
-            unsafe { (self.message)(input_pointer, input_length, std::ptr::null_mut(), 0) };
-        if required_length < 0 {
-            return Err(format!(
-                "managed message call failed with status {required_length}"
-            ));
-        }
+            .map_err(|_| "bridge callback lock was poisoned".to_owned())? = Some(app);
+        Ok(())
+    }
 
-        let mut output = vec![0; required_length as usize];
-        let written = unsafe {
-            (self.message)(
-                input_pointer,
-                input_length,
-                output.as_mut_ptr(),
-                required_length,
-            )
-        };
-        if written < 0 || written > required_length {
-            return Err(format!(
-                "managed message call returned invalid length {written}"
-            ));
+    pub fn dispatch(&self, frame: &Value) -> Result<(), String> {
+        let bytes = self.callback_context.codec.encode(frame)?;
+        let length =
+            i32::try_from(bytes.len()).map_err(|_| "bridge frame is too large".to_owned())?;
+        let status = unsafe { (self.dispatch)(bytes.as_ptr(), length) };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "managed bridge rejected frame with status {status}"
+            ))
         }
-        output.truncate(written as usize);
-        String::from_utf8(output).map_err(|error| error.to_string())
+    }
+
+    #[cfg(test)]
+    fn take_frame(&self, timeout: Duration) -> Result<Value, String> {
+        let frames = self
+            .callback_context
+            .frames
+            .lock()
+            .map_err(|_| "bridge frame lock was poisoned".to_owned())?;
+        let (mut frames, result) = self
+            .callback_context
+            .frame_ready
+            .wait_timeout_while(frames, timeout, |frames| frames.is_empty())
+            .map_err(|_| "bridge frame wait lock was poisoned".to_owned())?;
+        if result.timed_out() && frames.is_empty() {
+            return Err("timed out waiting for a managed bridge frame".to_owned());
+        }
+        Ok(frames.remove(0))
+    }
+}
+
+unsafe extern "C" fn bridge_callback(context: *mut c_void, payload: *const u8, length: i32) -> i32 {
+    if context.is_null() || payload.is_null() || length <= 0 {
+        return -1;
+    }
+
+    let callback_context = unsafe { &*(context as *const CallbackContext) };
+    let bytes = unsafe { std::slice::from_raw_parts(payload, length as usize) };
+    let frame = match callback_context.codec.decode(bytes) {
+        Ok(frame) => frame,
+        Err(_) => return -1,
+    };
+
+    let app = match callback_context.app.lock() {
+        Ok(app) => app.clone(),
+        Err(_) => return -1,
+    };
+    if let Some(app) = app {
+        return if app.emit("dotnet-bridge-frame", frame).is_ok() {
+            0
+        } else {
+            -1
+        };
+    }
+
+    let mut frames = match callback_context.frames.lock() {
+        Ok(frames) => frames,
+        Err(_) => return -1,
+    };
+    frames.push(frame);
+    callback_context.frame_ready.notify_one();
+    0
+}
+
+impl Drop for RuntimeHost {
+    fn drop(&mut self) {
+        unsafe { (self.shutdown)() };
     }
 }
 
 fn load_managed_method<T: Copy>(
     load_assembly: LoadAssembly,
-    resources_root: &Path,
+    assembly_path: &Path,
+    type_name: &str,
     method_name: &str,
 ) -> Result<T, String> {
-    let assembly_path = resources_root
-        .join("backend")
-        .join("Example")
-        .join("Example.dll");
     let assembly_path = host_path(&assembly_path)?;
-    let type_name = host_string("Example.Example, Example")?;
+    let type_name = host_string(type_name)?;
     let method_name = host_string(method_name)?;
     let mut method = std::ptr::null_mut();
     let status = unsafe {
@@ -371,9 +468,10 @@ fn compare_versions(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> Ordering
 mod tests {
     use super::RuntimeHost;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     #[test]
-    fn start_loads_example_library_in_process() {
+    fn bridge_routes_request_response_and_stream_frames() {
         let runtime_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("resources")
             .join("dotnet")
@@ -381,13 +479,49 @@ mod tests {
         let runtime_config = runtime_root.join("RuntimeHost.runtimeconfig.json");
 
         let runtime_host = RuntimeHost::start(&runtime_root, &runtime_config)
-            .expect("failed to initialize CLR and load the Example library");
-        assert_eq!(runtime_host.message(Some("Ada")).unwrap(), "Hello, Ada");
-        assert_eq!(
-            runtime_host.message(Some("你好 🌍")).unwrap(),
-            "Hello, 你好 🌍"
-        );
-        assert_eq!(runtime_host.message(None).unwrap(), "Hello, ");
+            .expect("failed to initialize CLR and load the Example bridge");
+        runtime_host
+            .dispatch(&serde_json::json!({
+                "version": 0,
+                "type": "request",
+                "id": "hello-1",
+                "method": "example.message",
+                "params": { "msg": "你好 🌍" }
+            }))
+            .unwrap();
+        let response = runtime_host.take_frame(Duration::from_secs(2)).unwrap();
+        assert_eq!(response["type"], "response");
+        assert_eq!(response["result"]["message"], "Hello, 你好 🌍");
+
+        runtime_host
+            .dispatch(&serde_json::json!({
+                "version": 0,
+                "type": "notification",
+                "method": "example.counter.increment",
+                "params": {}
+            }))
+            .unwrap();
+        let event = runtime_host.take_frame(Duration::from_secs(2)).unwrap();
+        assert_eq!(event["type"], "event");
+        assert_eq!(event["method"], "example.counter.changed");
+        assert_eq!(event["params"]["value"], 1);
+
+        runtime_host
+            .dispatch(&serde_json::json!({
+                "version": 0,
+                "type": "stream",
+                "id": "progress-1",
+                "method": "example.progress",
+                "params": { "steps": 2 }
+            }))
+            .unwrap();
+        let first = runtime_host.take_frame(Duration::from_secs(2)).unwrap();
+        let second = runtime_host.take_frame(Duration::from_secs(2)).unwrap();
+        let ended = runtime_host.take_frame(Duration::from_secs(2)).unwrap();
+        assert_eq!(first["type"], "event");
+        assert_eq!(first["sequence"], 0);
+        assert_eq!(second["sequence"], 1);
+        assert_eq!(ended["type"], "stream_end");
     }
 }
 

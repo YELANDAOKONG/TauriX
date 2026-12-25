@@ -1,11 +1,13 @@
 mod dotnet;
 
+use tauri::Manager;
+
 #[tauri::command]
-fn backend_message(
+fn bridge_send(
     runtime: tauri::State<'_, dotnet::RuntimeHost>,
-    msg: Option<String>,
-) -> Result<String, String> {
-    runtime.message(msg.as_deref())
+    frame: serde_json::Value,
+) -> Result<(), String> {
+    runtime.dispatch(&frame)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -19,7 +21,13 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(runtime_host)
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![backend_message])
+        .invoke_handler(tauri::generate_handler![bridge_send])
+        .setup(|app| {
+            app.state::<dotnet::RuntimeHost>()
+                .set_app_handle(app.handle().clone())
+                .map_err(std::io::Error::other)?;
+            Ok(())
+        })
         .build(tauri::generate_context!())
         .expect("failed to build Tauri application");
 

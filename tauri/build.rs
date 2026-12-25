@@ -19,6 +19,7 @@ fn main() {
     };
 
     println!("cargo:rerun-if-changed=dotnet-runtime.json");
+    println!("cargo:rerun-if-changed=dotnet-bridge.json");
     println!("cargo:rerun-if-changed=dotnet-backend.json");
     println!("cargo:rerun-if-changed=../backend");
     println!("cargo:rerun-if-changed=../scripts/build-backend.mjs");
@@ -70,6 +71,17 @@ fn main() {
     println!("cargo:rustc-env=TAURI_DOTNET_PACKAGE={}", fields[1]);
     println!("cargo:rustc-env=TAURI_DOTNET_VERSION={}", fields[2]);
     println!("cargo:rustc-env=TAURI_DOTNET_RID={rid}");
+
+    let bridge_config: serde_json::Value = serde_json::from_slice(
+        &fs::read(manifest_dir.join("dotnet-bridge.json"))
+            .expect("failed to read .NET bridge configuration"),
+    )
+    .expect("invalid .NET bridge configuration");
+    let codec = bridge_config["codec"]
+        .as_str()
+        .filter(|codec| matches!(*codec, "json" | "messagepack"))
+        .expect("bridge codec must be json or messagepack");
+    println!("cargo:rustc-env=TAURI_DOTNET_BRIDGE_CODEC={codec}");
 
     tauri_build::build()
 }

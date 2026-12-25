@@ -1,17 +1,105 @@
-# Tauri + Vue + TypeScript
+# Tauri + Vue + TypeScript + .NET
 
-This template should help get you started developing with Vue 3 and TypeScript in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+A desktop application template that combines a Vue/TypeScript WebView with a Rust Tauri host. The host starts a bundled .NET CLR in the same process and loads the `Example` managed assembly. Java/JVM hosting is deferred.
 
-## .NET backend
+## Current status
 
-The Tauri Rust host builds and loads configured .NET libraries in-process through `hostfxr` before creating the Tauri application. Set `base` and `outputBase` once in `tauri/dotnet-backend.json`, then list projects with paths relative to `base` (for example, `Example/Example.csproj`). Projects publish under `tauri/resources/backend/{name}/`. The Vue example calls `Example.Message(string? msg)` through a Tauri command and displays the managed result. Configure runtime package/version in `tauri/dotnet-runtime.json`.
+- The working desktop example is the `Example` library in `backend/Example`.
+- At startup, the Rust host uses `hostfxr` to initialize CLR and load the Example entry points.
+- The Example project uses the standalone Bridge router through an Example-owned native adapter.
+- The Vue page demonstrates request/response, a cancellable backend progress stream, and a client notification that causes the backend to publish a counter event.
+- Android and iOS are not currently supported by this repository's .NET host/build scripts.
 
-- `pnpm backend:build` publishes the Example library for development.
-- `pnpm tauri:dev` builds the library and runs the Tauri app with the CLR loaded.
-- `pnpm tauri:build` builds the library and packages the configured .NET runtime.
+## Prerequisites for desktop development
 
-Java/JVM hosting is deferred; this template currently supports the .NET/CLR path only.
+Install the tools required by Tauri and this repository:
 
-## Recommended IDE Setup
+- Node.js and pnpm
+- Rust and the target platform's Tauri prerequisites
+- .NET 10 SDK, because `backend/Example/Example.csproj` targets `net10.0`
 
-- [VS Code](https://code.visualstudio.com/) + [Vue - Official](https://marketplace.visualstudio.com/items?itemName=Vue.volar) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+The first Tauri build also needs network access to download the configured .NET package using Microsoft's official installer script.
+
+## Run the desktop example
+
+From the repository root:
+
+```bash
+pnpm install
+pnpm tauri:dev
+```
+
+The first run prepares the configured runtime. Cargo's build script publishes the configured .NET backend projects before building Tauri. In the app window, try all three sections: send a message for request/response, start or cancel the progress stream, and send counter notifications that produce backend events.
+
+For a release build:
+
+```bash
+pnpm tauri:build
+```
+
+To build the backend library without starting Tauri:
+
+```bash
+pnpm backend:build
+```
+
+## .NET solutions and project configuration
+
+The repository has two .NET solutions:
+
+```text
+package.sln        # application/backend projects, currently Example
+bridge.sln         # standalone Bridge framework project
+```
+
+Build either solution from the repository root:
+
+```bash
+dotnet build package.sln
+dotnet build bridge.sln
+```
+
+Backend projects are listed in `tauri/dotnet-backend.json`. `base` and `outputBase` are relative to `tauri/`; each project's `project` path is relative to `base`. Projects publish to `outputBase/{name}`. Add new projects to that list to include them in development and Tauri builds. Each project that should be callable through the sample bridge must register routes through `IBridgeModule`; listing a project alone does not expose its APIs.
+
+The sample currently registers `Example` routes explicitly. The Bridge framework also provides notifications, batches, streaming, cancellation, and backend-published events.
+
+## Bundled .NET package
+
+Edit `tauri/dotnet-runtime.json` to choose the exact runtime version and one package:
+
+```json
+{
+  "version": "10.0.12",
+  "package": "runtime"
+}
+```
+
+`package` accepts `runtime`, `aspnetcore`, or `sdk`. The selection controls which official .NET files are bundled; CLR is still initialized through the Rust `hostfxr` host. Backend projects are published framework-dependent, not self-contained.
+
+The wire codec is selected in `tauri/dotnet-bridge.json`:
+
+```json
+{
+  "codec": "json"
+}
+```
+
+Choose `json` or `messagepack`. The Cargo build script applies the selected codec on both sides of the Rust-to-.NET bridge. The WebView-to-Rust Tauri command/event boundary still uses Tauri's own JSON serialization.
+
+The build currently recognizes these desktop Rust targets:
+
+- macOS: `x86_64-apple-darwin`, `aarch64-apple-darwin`
+- Linux: x64/arm64 GNU and musl targets
+- Windows: x64/arm64 MSVC targets
+
+The runtime preparation script rejects cross-OS runtime preparation. Build on the target operating system. Universal macOS builds are not supported by the current single-RID resource layout.
+
+## Android and CoreCLR
+
+Microsoft documents that .NET 11 Android applications use CoreCLR by default; .NET 10 and earlier use Mono by default. Android development requires the .NET 11 SDK and Android workload, plus Android SDK/NDK tooling. See Microsoft's [.NET for Android build properties](https://learn.microsoft.com/dotnet/android/building-apps/build-properties) and [Tauri Android prerequisites](https://tauri.app/start/prerequisites/).
+
+That does **not** make Android work with this template today. The current Rust target map does not include Android triples, and `scripts/prepare-dotnet.mjs` downloads desktop runtime packages rather than Android workload runtime packs. Android also needs an Android-specific runtime packaging and native-host startup path. Merely changing `dotnet-runtime.json` to a .NET 11 version is insufficient. Android CoreCLR support needs a separate implementation and device/emulator validation before it can be advertised as supported.
+
+## IDE
+
+Recommended setup: VS Code with Vue - Official, Tauri, and rust-analyzer extensions.

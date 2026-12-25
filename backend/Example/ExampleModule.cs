@@ -1,12 +1,28 @@
 using System.Text.Json;
 
 using Bridge;
+using Bridge.Codecs;
+using Bridge.Contracts;
 using Bridge.Modules;
 
 namespace Example;
 
 public sealed class ExampleModule : IBridgeModule
 {
+    private readonly Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> _sendAsync;
+    private readonly IBridgeCodec _codec;
+    private int _counter;
+
+    public ExampleModule(
+        Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> sendAsync,
+        IBridgeCodec codec)
+    {
+        ArgumentNullException.ThrowIfNull(sendAsync);
+        ArgumentNullException.ThrowIfNull(codec);
+        _sendAsync = sendAsync;
+        _codec = codec;
+    }
+
     public void Register(BridgeRouter router)
     {
         router.RegisterRequest("example.message", (parameters, _) =>
@@ -21,6 +37,18 @@ public sealed class ExampleModule : IBridgeModule
         });
 
         router.RegisterStream("example.progress", StreamProgressAsync);
+        router.RegisterNotification("example.counter.increment", async (_, cancellationToken) =>
+        {
+            var counter = Interlocked.Increment(ref _counter);
+            var payload = JsonSerializer.SerializeToElement(new { value = counter });
+            await router.PublishAsync("example.counter.changed", payload, SendFrameAsync, cancellationToken)
+                .ConfigureAwait(false);
+        });
+    }
+
+    private ValueTask SendFrameAsync(BridgeFrame frame, CancellationToken cancellationToken)
+    {
+        return _sendAsync(_codec.Encode(frame), cancellationToken);
     }
 
     private static async IAsyncEnumerable<JsonElement> StreamProgressAsync(
