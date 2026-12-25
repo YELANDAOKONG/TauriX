@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -52,13 +52,9 @@ pub fn locate_runtime_root() -> Result<PathBuf, String> {
 }
 
 type HostfxrHandle = *mut c_void;
-type HostfxrInitialize = unsafe extern "C" fn(
-    *const HostChar,
-    *const c_void,
-    *mut HostfxrHandle,
-) -> i32;
-type HostfxrGetRuntimeDelegate =
-    unsafe extern "C" fn(HostfxrHandle, i32, *mut *mut c_void) -> i32;
+type HostfxrInitialize =
+    unsafe extern "C" fn(*const HostChar, *const c_void, *mut HostfxrHandle) -> i32;
+type HostfxrGetRuntimeDelegate = unsafe extern "C" fn(HostfxrHandle, i32, *mut *mut c_void) -> i32;
 type HostfxrClose = unsafe extern "C" fn(HostfxrHandle) -> i32;
 
 #[repr(C)]
@@ -99,22 +95,31 @@ impl RuntimeHost {
         };
         let mut context = std::ptr::null_mut();
 
-        let status = unsafe { initialize(config_path.as_ptr(), &parameters as *const _ as *const c_void, &mut context) };
+        let status = unsafe {
+            initialize(
+                config_path.as_ptr(),
+                &parameters as *const _ as *const c_void,
+                &mut context,
+            )
+        };
         if status < 0 {
             if !context.is_null() {
                 unsafe { close(context) };
             }
-            return Err(format!("hostfxr initialization failed with status {status}"));
+            return Err(format!(
+                "hostfxr initialization failed with status {status}"
+            ));
         }
 
         let mut delegate = std::ptr::null_mut();
-        let status = unsafe {
-            get_runtime_delegate(context, HOSTFXR_GET_FUNCTION_POINTER, &mut delegate)
-        };
+        let status =
+            unsafe { get_runtime_delegate(context, HOSTFXR_GET_FUNCTION_POINTER, &mut delegate) };
         unsafe { close(context) };
 
         if status < 0 || delegate.is_null() {
-            return Err(format!("hostfxr runtime initialization failed with status {status}"));
+            return Err(format!(
+                "hostfxr runtime initialization failed with status {status}"
+            ));
         }
 
         Ok(Self {
@@ -253,7 +258,11 @@ mod platform {
     }
 
     pub unsafe fn open(path: &Path) -> Result<*mut c_void, String> {
-        let path = path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        let path = path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
         let library = unsafe { LoadLibraryW(path.as_ptr()) };
         if library.is_null() {
             return Err("failed to load hostfxr library".to_owned());

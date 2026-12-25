@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const projectRoot = fileURLToPath(new URL("../", import.meta.url));
-const tauriRoot = join(projectRoot, "src-tauri");
+const tauriRoot = join(projectRoot, "tauri");
 const config = JSON.parse(readFileSync(join(tauriRoot, "dotnet-runtime.json"), "utf8"));
 
 if (!/^\d+\.\d+\.\d+$/.test(config.version)) {

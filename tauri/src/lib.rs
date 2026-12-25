@@ -8,8 +8,8 @@ fn greet(name: &str) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let runtime_root = dotnet::locate_runtime_root()
-        .expect("failed to locate bundled .NET runtime directory");
+    let runtime_root =
+        dotnet::locate_runtime_root().expect("failed to locate bundled .NET runtime directory");
     let runtime_config = runtime_root.join("RuntimeHost.runtimeconfig.json");
     let runtime_host = dotnet::RuntimeHost::start(&runtime_root, &runtime_config)
         .expect("failed to start bundled .NET runtime");

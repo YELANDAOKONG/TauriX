@@ -16,7 +16,10 @@ fn main() {
     println!("cargo:rerun-if-changed=resources/dotnet/{rid}/.tauri-dotnet-profile");
 
     if let Ok(hook_target) = env::var("TAURI_ENV_TARGET_TRIPLE") {
-        assert_eq!(hook_target, target, "Tauri target does not match Cargo target");
+        assert_eq!(
+            hook_target, target,
+            "Tauri target does not match Cargo target"
+        );
     }
 
     let status = Command::new("node")
@@ -24,7 +27,10 @@ fn main() {
         .env("TAURI_ENV_TARGET_TRIPLE", &target)
         .status()
         .expect("failed to run the .NET runtime preparation script");
-    assert!(status.success(), "failed to prepare the configured .NET runtime");
+    assert!(
+        status.success(),
+        "failed to prepare the configured .NET runtime"
+    );
 
     let marker = fs::read_to_string(
         manifest_dir.join(format!("resources/dotnet/{rid}/.tauri-dotnet-profile")),
@@ -32,8 +38,14 @@ fn main() {
     .expect("failed to read the prepared .NET runtime profile");
     let fields = marker.lines().collect::<Vec<_>>();
     assert_eq!(fields.len(), 4, "invalid prepared .NET runtime profile");
-    assert_eq!(fields[0], "dotnet-profile-v2", "unsupported .NET profile marker");
-    assert_eq!(fields[3], rid, "prepared .NET runtime target does not match Cargo target");
+    assert_eq!(
+        fields[0], "dotnet-profile-v2",
+        "unsupported .NET profile marker"
+    );
+    assert_eq!(
+        fields[3], rid,
+        "prepared .NET runtime target does not match Cargo target"
+    );
     println!("cargo:rustc-env=TAURI_DOTNET_PACKAGE={}", fields[1]);
     println!("cargo:rustc-env=TAURI_DOTNET_VERSION={}", fields[2]);
     println!("cargo:rustc-env=TAURI_DOTNET_RID={rid}");

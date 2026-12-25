@@ -10,6 +10,9 @@
     "preview": "vite preview",
     "tauri": "tauri"
   },
+  "tauri": {
+    "appPath": "tauri"
+  },
   "dependencies": {
     "vue": "^3.5.13",
     "@tauri-apps/api": "^2",
