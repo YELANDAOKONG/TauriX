@@ -1,4 +1,6 @@
-namespace Bridge;
+using Bridge;
+
+namespace Bridge.Modules;
 
 public interface IBridgeModule
 {

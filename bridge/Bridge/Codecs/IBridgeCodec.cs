@@ -1,4 +1,6 @@
-namespace Bridge;
+using Bridge.Contracts;
+
+namespace Bridge.Codecs;
 
 public interface IBridgeCodec
 {

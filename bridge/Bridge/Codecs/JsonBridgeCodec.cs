@@ -1,6 +1,8 @@
 using System.Text.Json;
 
-namespace Bridge;
+using Bridge.Contracts;
+
+namespace Bridge.Codecs;
 
 public sealed class JsonBridgeCodec : IBridgeCodec
 {

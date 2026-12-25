@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 
+using Bridge.Codecs;
+using Bridge.Contracts;
+
 namespace Bridge;
 
 public sealed class BridgeRouter

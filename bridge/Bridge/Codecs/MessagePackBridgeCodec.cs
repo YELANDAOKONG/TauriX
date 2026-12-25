@@ -2,7 +2,9 @@ using System.Text.Json;
 
 using MessagePack;
 
-namespace Bridge;
+using Bridge.Contracts;
+
+namespace Bridge.Codecs;
 
 public sealed class MessagePackBridgeCodec : IBridgeCodec
 {

@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Bridge;
+namespace Bridge.Contracts;
 
 public sealed record BridgeFrame
 {
